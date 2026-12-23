@@ -1,7 +1,7 @@
 {
   "name": "@morning-start/magpie-free-translate",
-  "version": "0.1.0",
-  "description": "Free Translate：一个 magpie 供应商，聚合 bilibili Index-Translate、腾讯混元翻译等免费翻译模型（含混元通用对话），无需付费 API Key。",
+  "version": "0.2.0",
+  "description": "Free Translate：一个 magpie 插件包，多个免费翻译分组（Index-Translate by bilibili、Hunyuan Translate 腾讯混元），统一 OpenAI 协议、无需付费 API Key。",
   "type": "module",
   "main": "./index.mjs",
   "files": ["index.mjs", "lib", "README.md", "NOTICE.md", "LICENSE", "LICENSES"],
