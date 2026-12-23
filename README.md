@@ -28,13 +28,23 @@
 
 ## 安装
 
+从 GitHub 安装（源码直装，无需构建）：
+
 ```sh
-magpie plugin add ./magpie-free-translater
+magpie plugin add github:morning-start/magpie-free-translate
 magpie plugin login free-translate     # Key 随便填一个非空字符串，例如 free
 magpie provider test free-translate
 ```
 
-在 magpie 窗口里：**插件 → 添加插件**，填本目录（或发布后的包名）；然后在 **供应商 → Free Translate** 登录，Key 填任意非空字符串。
+或者装本地目录：
+
+```sh
+magpie plugin add ./magpie-free-translater
+magpie plugin login free-translate
+magpie provider test free-translate
+```
+
+在 magpie 窗口里：**插件 → 添加插件**，填 `github:morning-start/magpie-free-translate`（或本地目录）；然后在 **供应商 → Free Translate** 登录，Key 填任意非空字符串。
 
 > 正在开发时不要直接装进你自己的 magpie，用沙箱验证（见[开发](#开发)）。
 
