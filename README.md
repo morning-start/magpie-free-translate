@@ -4,7 +4,7 @@
 
 [magpie](https://usemagpie.ai) 供应商插件：**一个供应商 id（`free-translate`）、一次登录，聚合多种免费翻译模型**。
 
-当前 v0.1.0 已接入两个引擎、共 10 个模型：
+当前 v0.2.0 已接入两个引擎、共 10 个模型：
 
 | 引擎 | 模型（`free-translate/<模型>`） | 能力 |
 | --- | --- | --- |
@@ -16,7 +16,7 @@
 | | `hunyuan-translate-pro` | LLM 翻译，长句/复杂句质量更好 |
 | | `hunyuan-chat` | 免费通用对话模型（有每日提问上限） |
 
-> 状态：**初始化版本**。两个匿名免费引擎已实现并有离线单测；豆包 / 火山 / 微软翻译引擎（参考
+> 状态：**v0.2.0**。两个匿名免费引擎已实现、符合 magpie 插件规范并有离线单测；豆包 / 火山 / 微软翻译引擎（参考
 > [magpie-doubao-translate](https://github.com/mu-zi-lee/magpie-doubao-translate)）尚未接入，见[路线图](#路线图)。
 
 ## 为什么合成一个插件
@@ -118,7 +118,7 @@ agent ──▶ magpie 网关（@ai-sdk/openai-compatible，base = https://free-
 
 - 上游模型不支持 function calling；插件会剥离工具相关字段。
 - 插件强制 `chat_template_kwargs.enable_thinking = false`、默认 `temperature: 0`、带 `User-Agent: Index-Translate-Client/1.0`、不发 `Origin`。
-- v0.1.0 使用内置静态模型表，不拉取上游 `/models`；也暂不支持自定义 Base URL / API key（自建 vLLM 端点）。
+- 当前版本使用内置静态模型表，不拉取上游 `/models`；也暂不支持自定义 Base URL / API key（自建 vLLM 端点）。
 
 **混元**
 
