@@ -1,5 +1,7 @@
 # Free Translate · 免费翻译模型集合
 
+<img src="./icon.svg" width="72" alt="Free Translate icon">
+
 [magpie](https://usemagpie.ai) 供应商插件：**一个供应商 id（`free-translate`）、一次登录，聚合多种免费翻译模型**。
 
 当前 v0.1.0 已接入两个引擎、共 10 个模型：
@@ -24,7 +26,10 @@
 - 模型选择器里一处看到全部免费翻译模型，按模型 id 自动路由到对应引擎；
 - 统一成 OpenAI Chat Completions 协议，任何能接 magpie 的 agent / 翻译客户端都能直接用；
 - 无需真实 API Key（混元匿名身份自动注册；bilibili 公共接口无需鉴权），不按 token 计费；
+- 登录只是开关：占位 Key 由 magpie 存在自己的插件登录文件（`plugin-auth.json`）里，不发给任何上游；混元匿名凭据另存于配置目录的 `free-translate-hunyuan-auth.json`；
 - 新引擎只要在目录登记模型 + 写一个 `chat()` 处理器，不用改入口。
+
+> **关于分组**：magpie 的供应商页面与模型选择器只按「供应商」分组（agent 模型列表另可按 maker 分组，但 maker 只识别 magpie 内置的厂商）。为了保持**一个供应商面板、一次登录**，本包不拆供应商：7 个 `Index-*` 模型在前、3 个混元模型在后，按名称前缀区分引擎，不会出现自定义小标题。若需要真正的两个标题，只能拆成两个供应商（会变成两个面板、两次登录）。
 
 ## 安装
 
@@ -59,6 +64,16 @@ magpie claude free-translate/hunyuan-chat
 - **Index-Translate**：就是普通的 chat completions，给 system/user 提示词即可。插件会关闭 thinking、默认 `temperature: 0`、剥离 `tools` / `tool_choice` / `response_format` 等上游不支持的字段；响应（含 SSE）原样透传。仅 `Index-Translate-35B-A3B` 支持图片。
 - **混元翻译（`hunyuan-mt` / `hunyuan-translate-pro`）**：从最后一条 user 消息里解析目标语言，支持 `Translate to English:`、`翻译成英语：`、`翻译为 ja`、直接语言码 `fr-FR` 等写法；也兼容 `<translate_input>` 包裹正文的页面格式。识别不出时按文本是否含 CJK 启发式选择 `en` / `zh`。可用短码：`zh en ja ko fr de es ru pt it ar th vi`（繁体统一映射到 `zh`）；纯文本接口，图片输入显式返回 400。
 - **混元对话（`hunyuan-chat`）**：把 system 拼到 userPrompt 前缀、历史轮次映射为 `history`，适合通用问答。上游无工具/推理能力，均已在模型能力里关闭。
+
+### 协议与标准兼容
+
+插件对外是一个标准的 OpenAI Chat Completions 端点（`@ai-sdk/openai-compatible`），对内按 magpie 供应商插件规范接入：
+
+- 只提供 `GET /v1/models` 与 `POST /v1/chat/completions`（流式 / 非流式）。缺 `messages`、非字符串 `model`、非布尔 `stream` 返回 400；未知模型返回 404，不会用 401 表达「模型不可用」。错误体是 OpenAI 的 `{ error: { message, type, param, code } }` 形状，四个字段始终存在（未知模型为 `param: "model"`、`code: "model_not_found"`）。
+- 非流式响应是标准 `chat.completion`；流式响应是共享同一 `id` / `created` 的标准 `chat.completion.chunk`（role 段 → content 段 → 可选 usage 段 → `data: [DONE]`）。只有请求带 `stream_options.include_usage: true` 才会追加 usage chunk。
+- 请求的 `init.signal`（agent 放弃）会传到混元上游（与超时合并），abort 原样向上抛，不会变成一条假的 502。
+- 占位 Key 必须是非空字符串才会激活供应商；上游 Index-Translate 返回 401/403 时保留状态码并加 `X-Magpie-Sign-In: kept`，不会把占位账号误标为登录失效。混元匿名会话被拒后自动重登一次，仍失败时返回可读的 502，绝不把 401 透传给 magpie。
+- `auth.usage` 只报告聚合状态，不编造额度窗口或已用量。
 
 ## 架构
 
@@ -107,10 +122,10 @@ agent ──▶ magpie 网关（@ai-sdk/openai-compatible，base = https://free-
 
 **混元**
 
-- 匿名凭据持久化在 magpie 配置目录的 `free-translate-hunyuan-auth.json`（`deviceId` 复用、token 失效自动重登）；删除后下次请求自动重新注册。
+- 匿名凭据持久化在 magpie 配置目录的 `free-translate-hunyuan-auth.json`（`deviceId` 复用、token 失效自动重登；Unix 上按 0600 创建）；删除后下次请求自动重新注册。
 - 翻译车道输入上限约 5000 字符，`hunyuan-chat` 约 4000 字；输出约 16K token。
 - `hunyuan-chat` 有每日提问上限，超限返回 429（按匿名账号计，次日重置）。
-- 流式请求在完整翻译成功后才按 OpenAI SSE 格式一次性输出，不是逐 token 实时翻译。
+- 流式请求在完整翻译成功后才按 OpenAI SSE 格式一次性输出（role → content → 可选的 usage → `[DONE]`）；usage chunk 仅在 `stream_options.include_usage` 为真时下发，不是逐 token 实时翻译。
 - 上游不回传 token usage；本包用字符数粗估（约 4 字符 ≈ 1 token）填充，仅供仪表盘参考，**不是真实计量**。
 - 上游 401/403 内部自动重登一次并重试，不会透传给 magpie 把占位账号误标失效。
 
@@ -120,13 +135,15 @@ agent ──▶ magpie 网关（@ai-sdk/openai-compatible，base = https://free-
 - [ ] 混元用量改为可选词表精确计数（当前为粗估）。
 - [ ] Index-Translate 动态刷新模型表、可选自定义 Base URL / API key。
 - [ ] 跨引擎故障转移（同一请求在当前引擎 429/失败时按偏好换引擎重试）。
-- [ ] 发布到 npm / 社区仓库：补充 `repository`、icon、`magpie-plugin` topic 与 registry 条目。
+- [ ] 发布到 npm / 社区仓库：补齐 GitHub `magpie-plugin` topic 与 registry 条目（`repository` 与 icon 已就绪）。
 
 ## 开发
 
 ```sh
-bun test                    # 17 个离线单测，上游全 mock，不需要网络
+bun test                    # 24 个离线单测，上游全 mock，不需要网络
 ```
+
+图标源文件是 `icon.svg`；`package.json` 的 `magpie.icon` 必须保持为它的 base64 data URI（单测会校验；改图标后需同步更新）。
 
 检查与沙箱验证走 magpie 自带工具：
 
