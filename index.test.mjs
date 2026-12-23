@@ -1,4 +1,5 @@
 import { expect, test } from 'bun:test'
+import { readFileSync } from 'node:fs'
 import { _internal, FreeTranslatePlugin } from './index.mjs'
 import {
   INDEX_TRANSLATE_BASE,
@@ -106,17 +107,20 @@ test('GET /models lists every catalog model and nothing else', async () => {
   expect(json.data.map((m) => m.id).sort()).toEqual([...MODEL_IDS].sort())
 })
 
-test('an unknown model is a 400 that names the available ones', async () => {
+test('an unknown model is a 404 that names the available ones', async () => {
   const loaded = await hooks.auth.loader(async () => ({ type: 'api', key: 'free' }))
   const res = await loaded.fetch(`${_internal.VIRTUAL_BASE}/chat/completions`, {
     method: 'POST',
     body: chat('gpt-4o', [{ role: 'user', content: 'hi' }]),
   })
-  expect(res.status).toBe(400)
+  expect(res.status).toBe(404)
   const json = await res.json()
   expect(json.error.message).toContain('unknown model "gpt-4o"')
   expect(json.error.message).toContain('hunyuan-mt')
   expect(json.error.message).toContain('Index-Translate-9B')
+  expect(json.error.type).toBe('invalid_request_error')
+  expect(json.error.param).toBe('model')
+  expect(json.error.code).toBe('model_not_found')
 })
 
 test('a malformed body is a 400, and other paths are 404', async () => {
@@ -125,6 +129,64 @@ test('a malformed body is a 400, and other paths are 404', async () => {
   expect(bad.status).toBe(400)
   const missing = await loaded.fetch(`${_internal.VIRTUAL_BASE}/embeddings`, { method: 'POST', body: '{}' })
   expect(missing.status).toBe(404)
+  const missingJson = await missing.json()
+  // OpenAI error objects always carry all four fields.
+  expect(missingJson.error).toEqual({
+    message: missingJson.error.message,
+    type: 'invalid_request_error',
+    param: null,
+    code: null,
+  })
+  // Only exact endpoint suffixes are routed, not any path that happens to contain them.
+  const nearMiss = await loaded.fetch(`${_internal.VIRTUAL_BASE}/chat/completions/extra`, {
+    method: 'POST',
+    body: '{}',
+  })
+  expect(nearMiss.status).toBe(404)
+})
+
+test('requests are validated like OpenAI chat completions', async () => {
+  const loaded = await hooks.auth.loader(async () => ({ type: 'api', key: 'free' }))
+  const post = (body) =>
+    loaded.fetch(`${_internal.VIRTUAL_BASE}/chat/completions`, { method: 'POST', body: JSON.stringify(body) })
+
+  const noMessages = await post({ model: 'Index-Translate-9B' })
+  expect(noMessages.status).toBe(400)
+  const noMessagesJson = await noMessages.json()
+  expect(noMessagesJson.error.param).toBe('messages')
+  expect(noMessagesJson.error.code).toBe('invalid_request_error')
+
+  const emptyMessages = await post({ model: 'Index-Translate-9B', messages: [] })
+  expect(emptyMessages.status).toBe(400)
+
+  const noModel = await post({ messages: [{ role: 'user', content: 'hi' }] })
+  expect(noModel.status).toBe(400)
+  expect((await noModel.json()).error.param).toBe('model')
+
+  const badStream = await post({
+    model: 'Index-Translate-9B',
+    messages: [{ role: 'user', content: 'hi' }],
+    stream: 'yes',
+  })
+  expect(badStream.status).toBe(400)
+  expect((await badStream.json()).error.param).toBe('stream')
+
+  const nonObject = await loaded.fetch(`${_internal.VIRTUAL_BASE}/chat/completions`, {
+    method: 'POST',
+    body: '[]',
+  })
+  expect(nonObject.status).toBe(400)
+
+  const wrongModelsMethod = await loaded.fetch(`${_internal.VIRTUAL_BASE}/models`, { method: 'POST' })
+  expect(wrongModelsMethod.status).toBe(405)
+})
+
+test('a blank placeholder key does not activate the provider', async () => {
+  expect(await hooks.auth.loader(async () => ({ type: 'api', key: '' }))).toEqual({})
+  expect(await hooks.auth.loader(async () => ({ type: 'api', key: '   ' }))).toEqual({})
+  const usage = await hooks.auth.usage(async () => ({ type: 'api', key: '' }))
+  expect(usage.error).toBeTruthy()
+  expect(usage.windows).toEqual([])
 })
 
 test('prepareBody strips unsupported fields and pins decoding settings', () => {
@@ -187,6 +249,24 @@ test('Index-Translate models pass through to the bilibili upstream with shaped r
   // The placeholder login key is never sent to bilibili.
   expect(seen[0].headers.get('authorization')).toBeNull()
   expect(seen[0].headers.get('origin')).toBeNull()
+})
+
+test('Index-Translate upstream 401/403 keep the placeholder account signed in', async () => {
+  const loaded = await hooks.auth.loader(async () => ({ type: 'api', key: 'placeholder-key' }))
+  for (const status of [401, 403]) {
+    await withMockFetch(
+      async () => new Response(`upstream ${status}`, { status }),
+      async () => {
+        const res = await loaded.fetch(`${_internal.VIRTUAL_BASE}/chat/completions`, {
+          method: 'POST',
+          body: chat('Index-Translate-9B', [{ role: 'user', content: 'hi' }]),
+        })
+        expect(res.status).toBe(status)
+        expect(res.headers.get('x-magpie-sign-in')).toBe('kept')
+        expect(await res.text()).toBe(`upstream ${status}`)
+      },
+    )
+  }
 })
 
 test('hunyuan-mt translates through the anonymous protocol and returns an OpenAI completion', async () => {
@@ -260,7 +340,10 @@ test('hunyuan streaming wraps the finished translation as OpenAI SSE chunks', as
     async () => {
       const res = await loaded.fetch(`${_internal.VIRTUAL_BASE}/chat/completions`, {
         method: 'POST',
-        body: chat('hunyuan-translate-pro', [{ role: 'user', content: '翻译成英语：你好' }], { stream: true }),
+        body: chat('hunyuan-translate-pro', [{ role: 'user', content: '翻译成英语：你好' }], {
+          stream: true,
+          stream_options: { include_usage: true },
+        }),
       })
       expect(res.status).toBe(200)
       expect(res.headers.get('content-type')).toContain('text/event-stream')
@@ -285,6 +368,39 @@ test('hunyuan streaming wraps the finished translation as OpenAI SSE chunks', as
     scene: 'web_selection',
     source_language: 'auto',
   })
+})
+
+test('hunyuan streams usage only when stream_options.include_usage is requested', async () => {
+  resetStateForTest()
+  const loaded = await hooks.auth.loader(async () => ({ type: 'api', key: 'free' }))
+  await withMockFetch(
+    async (url) => {
+      if (url.endsWith('/api/login/anon')) return Response.json({ userId: 'u_test', token: 'tok_test' })
+      if (url.endsWith('/api/v1/translate')) {
+        return Response.json({ translated_text: 'Hello', detected_language: { code: 'zh' } })
+      }
+      throw new Error(`unexpected upstream call: ${url}`)
+    },
+    async () => {
+      const res = await loaded.fetch(`${_internal.VIRTUAL_BASE}/chat/completions`, {
+        method: 'POST',
+        body: chat('hunyuan-mt', [{ role: 'user', content: '翻译成英语：你好' }], { stream: true }),
+      })
+      expect(res.status).toBe(200)
+      const text = await res.text()
+      expect(text.trim().endsWith('data: [DONE]')).toBe(true)
+      const chunks = text
+        .split('\n\n')
+        .filter((l) => l.startsWith('data: ') && l !== 'data: [DONE]')
+        .map((l) => JSON.parse(l.slice(6)))
+      // Without include_usage: only the role chunk and the content chunk, sharing id/created.
+      expect(chunks).toHaveLength(2)
+      expect(chunks.every((c) => c.id === chunks[0].id && c.created === chunks[0].created)).toBe(true)
+      expect(chunks.some((c) => 'usage' in c)).toBe(false)
+      expect(chunks[1].choices[0].delta.content).toBe('Hello')
+      expect(chunks[1].choices[0].finish_reason).toBe('stop')
+    },
+  )
 })
 
 test('hunyuan-chat maps messages to the plugin/chat lane and collects the AG-UI answer', async () => {
@@ -374,6 +490,61 @@ test('upstream throttling (429) is passed through so magpie can fail over', asyn
   )
 })
 
+test('hunyuan requests honor the caller abort signal', async () => {
+  resetStateForTest()
+  const loaded = await hooks.auth.loader(async () => ({ type: 'api', key: 'free' }))
+  const controller = new AbortController()
+  let upstreamSignal = null
+  await withMockFetch(
+    async (url, init) => {
+      if (url.endsWith('/api/login/anon')) return Response.json({ userId: 'u_test', token: 'tok_test' })
+      upstreamSignal = init.signal ?? null
+      controller.abort()
+      throw new DOMException('The operation was aborted.', 'AbortError')
+    },
+    async () => {
+      await expect(
+        loaded.fetch(`${_internal.VIRTUAL_BASE}/chat/completions`, {
+          method: 'POST',
+          signal: controller.signal,
+          body: chat('hunyuan-mt', [{ role: 'user', content: '翻译成英语：你好' }]),
+        }),
+      ).rejects.toThrow()
+    },
+  )
+  expect(upstreamSignal?.aborted).toBe(true)
+})
+
+test('hunyuan turns a rejected anonymous session into a 502 with a readable message', async () => {
+  resetStateForTest()
+  const loaded = await hooks.auth.loader(async () => ({ type: 'api', key: 'free' }))
+  let logins = 0
+  let translates = 0
+  await withMockFetch(
+    async (url) => {
+      if (url.endsWith('/api/login/anon')) {
+        logins += 1
+        return Response.json({ userId: 'u_test', token: 'tok_test' })
+      }
+      translates += 1
+      return new Response('nope', { status: 401 })
+    },
+    async () => {
+      const res = await loaded.fetch(`${_internal.VIRTUAL_BASE}/chat/completions`, {
+        method: 'POST',
+        body: chat('hunyuan-mt', [{ role: 'user', content: '翻译成英语：你好' }]),
+      })
+      expect(res.status).toBe(502)
+      const json = await res.json()
+      expect(json.error.type).toBe('upstream_error')
+      expect(json.error.message).toContain('anonymous session')
+      expect(json.error.message).toContain('401')
+    },
+  )
+  expect(logins).toBe(2)
+  expect(translates).toBe(2)
+})
+
 test('a network error in the Index-Translate upstream becomes a 502 JSON error', async () => {
   const loaded = await hooks.auth.loader(async () => ({ type: 'api', key: 'free' }))
   await withMockFetch(
@@ -389,4 +560,20 @@ test('a network error in the Index-Translate upstream becomes a 502 JSON error',
       expect((await res.json()).error.message).toContain('offline')
     },
   )
+})
+
+test('magpie.icon is the self-contained data URI of icon.svg', () => {
+  const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'))
+  const svgBytes = readFileSync(new URL('./icon.svg', import.meta.url))
+  const expected = `data:image/svg+xml;base64,${svgBytes.toString('base64')}`
+  expect(pkg.magpie.icon).toBe(expected)
+  // the host carries icons <= 1.5 MB whose URI starts with https:// or data:image/
+  expect(pkg.magpie.icon.length).toBeLessThanOrEqual(3 << 19)
+  expect(pkg.magpie.icon.startsWith('data:image/svg+xml;base64,')).toBe(true)
+  expect(pkg.files).toContain('icon.svg')
+  // the SVG is well-formed and self-contained: no external references or scripts
+  const svg = svgBytes.toString('utf8')
+  expect(svg.startsWith('<svg')).toBe(true)
+  expect(svg).not.toContain('<script')
+  expect(svg).not.toContain('href="http')
 })

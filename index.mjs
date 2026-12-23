@@ -4,7 +4,7 @@
 //   - bilibili Index-Translate（7 个模型，含视觉与超长文档）
 //   - 腾讯混元线上翻译（MT / LLM / 免费通用对话 3 条车道）
 // 后续引擎（如豆包网页翻译）在 lib/catalog.mjs 登记模型、在 lib/engines/ 加处理器、
-// 在下面的 ENGINES 表里挂上即可，入口层不感知厂商协议。
+// 在 FreeTranslatePlugin 的 engines 表里挂上即可，入口层不感知厂商协议。
 //
 // 运行在 magpie 的 Bun 插件宿主里：可以用 fetch / node:* / fs。
 // magpie 把入口模块导出的每个函数都当插件调用，所以辅助逻辑只放在 _internal。
@@ -32,6 +32,15 @@ function decodeBody(rawBody) {
   }
 }
 
+/**
+ * 占位 Key 只用来打开供应商：必须是 `{ type: 'api' }` 且 key 为非空字符串。
+ * 空白 key 不算登录成功（与登录页「任意非空字符串即可」的约定一致）。
+ * @param {any} auth
+ */
+function hasUsableAuth(auth) {
+  return auth?.type === 'api' && typeof auth.key === 'string' && auth.key.trim() !== ''
+}
+
 export const FreeTranslatePlugin = async ({ magpie, directory, client } = {}) => {
   // 每个引擎一个处理器；目前都是 { chat({ rawBody, body, init, model }) => Response }
   const engines = {
@@ -45,11 +54,14 @@ export const FreeTranslatePlugin = async ({ magpie, directory, client } = {}) =>
     const path = url.split('?')[0]
     const method = String(init?.method ?? 'GET').toUpperCase()
 
-    if (method === 'GET' && /\/models$/.test(path)) {
+    if (/\/models$/.test(path)) {
+      if (method !== 'GET') {
+        return errorResponse(405, `models requires GET, got ${method}`)
+      }
       return jsonResponse(modelListPayload())
     }
 
-    if (!path.includes('/chat/completions')) {
+    if (!path.endsWith('/chat/completions')) {
       return errorResponse(404, `Free Translate does not serve ${method} ${url}`)
     }
     if (method !== 'POST') {
@@ -60,10 +72,33 @@ export const FreeTranslatePlugin = async ({ magpie, directory, client } = {}) =>
     const body = decodeBody(rawBody)
     if (!body) return errorResponse(400, 'request body must be a JSON object')
 
-    const model = typeof body.model === 'string' ? body.model : ''
+    const model = typeof body.model === 'string' && body.model.trim() !== '' ? body.model : ''
+    if (!model) {
+      return errorResponse(400, 'model must be a non-empty string', {
+        param: 'model',
+        code: 'invalid_request_error',
+      })
+    }
+    if (!Array.isArray(body.messages) || body.messages.length === 0) {
+      return errorResponse(400, 'messages must be a non-empty array', {
+        param: 'messages',
+        code: 'invalid_request_error',
+      })
+    }
+    if (body.stream !== undefined && typeof body.stream !== 'boolean') {
+      return errorResponse(400, 'stream must be a boolean', {
+        param: 'stream',
+        code: 'invalid_request_error',
+      })
+    }
+
     const entry = Object.hasOwn(CATALOG, model) ? CATALOG[model] : null
     if (!entry) {
-      return errorResponse(400, `unknown model "${model}"; available models: ${MODEL_IDS.join(', ')}`)
+      // OpenAI 对不存在的模型返回 404；magpie 规范也要求模型不可用用 404/403，不用 401。
+      return errorResponse(404, `unknown model "${model}"; available models: ${MODEL_IDS.join(', ')}`, {
+        param: 'model',
+        code: 'model_not_found',
+      })
     }
     const engine = engines[entry.engine]
     if (!engine) return errorResponse(500, `engine "${entry.engine}" is not wired up`)
@@ -106,7 +141,7 @@ export const FreeTranslatePlugin = async ({ magpie, directory, client } = {}) =>
       // 真实上游由各引擎通过 globalThis.fetch 直接访问（避免递归）。
       async loader(getAuth) {
         const auth = await getAuth()
-        if (auth?.type !== 'api') return {}
+        if (!hasUsableAuth(auth)) return {}
         return { baseURL: VIRTUAL_BASE, fetch: dispatch }
       },
 
@@ -118,7 +153,7 @@ export const FreeTranslatePlugin = async ({ magpie, directory, client } = {}) =>
         } catch {
           auth = null
         }
-        if (auth?.type !== 'api') {
+        if (!hasUsableAuth(auth)) {
           return { plan: 'Free Translate', error: '尚未登录（任意非空 Key 即可启用）', windows: [] }
         }
         return {

@@ -20,6 +20,14 @@ Local changes:
 - The unused tokenizer import in `openai.mjs` was removed; the 16 MB hunyuan
   `tokenizer.json` / `tokenizer.mjs` are not vendored. Token usage is now a
   rough character-count estimate instead of BPE counting.
+- SSE chunks in `openai.mjs` now share one `id` / `created` per stream, the
+  usage chunk is emitted only when `stream_options.include_usage` is requested,
+  and its duplicate JSON response helpers were removed in favour of
+  `lib/http.mjs`.
+- Caller abort signals are propagated from the dispatcher through
+  `lib/engines/hunyuan.mjs` into the upstream requests. A repeated
+  anonymous-session rejection becomes a readable 502 instead of an empty error,
+  and the anonymous state file is created with mode 0600 on Unix.
 - The anonymous identity state file is renamed from
   `hunyuan-translate-auth.json` to `free-translate-hunyuan-auth.json` so this
   package and a standalone install of the original plugin do not overwrite
