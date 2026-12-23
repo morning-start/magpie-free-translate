@@ -9,6 +9,8 @@
 // 运行在 magpie 的 Bun 插件宿主里：可以用 fetch / node:* / fs。
 // magpie 把入口模块导出的每个函数都当插件调用，所以辅助逻辑只放在 _internal。
 
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import {
   PROVIDER,
   VIRTUAL_BASE,
@@ -21,6 +23,9 @@ import {
 import { chat as indexTranslateChat, rawBodyText } from './lib/engines/index-translate.mjs'
 import { createHunyuanEngine } from './lib/engines/hunyuan.mjs'
 import { jsonResponse, errorResponse } from './lib/http.mjs'
+
+// 登录只是启用开关，key 从不发给任何上游；keyless 的 authorize 会自动写入它。
+const PLACEHOLDER_KEY = 'free'
 
 /** 把 init.body 解析成对象；不是合法 JSON 对象时返回 null。 */
 function decodeBody(rawBody) {
@@ -41,7 +46,42 @@ function hasUsableAuth(auth) {
   return auth?.type === 'api' && typeof auth.key === 'string' && auth.key.trim() !== ''
 }
 
+/**
+ * 用户已在该供应商下存过账号（`id` 或 `id#…`）吗？只读 host 的登录文件。
+ * @param {string | null | undefined} directory
+ */
+function hasStoredAccount(directory) {
+  if (!directory) return false
+  try {
+    const stored = JSON.parse(readFileSync(join(directory, 'plugin-auth.json'), 'utf8'))
+    return Object.keys(stored).some((key) => key === PROVIDER || key.startsWith(`${PROVIDER}#`))
+  } catch {
+    return false
+  }
+}
+
+/**
+ * 首次安装时自动写入匿名占位账号，让供应商无需任何登录操作即可使用。
+ * 用户已登录（包括手动登录的其他账号）时不覆盖；宿主不允许写 auth 时静默跳过，
+ * 登录页仍提供 keyless 的一键登录。
+ * @param {any} client
+ * @param {string | null | undefined} directory
+ */
+async function seedPlaceholderAccount(client, directory) {
+  if (typeof client?.auth?.set !== 'function') return false
+  if (hasStoredAccount(directory)) return false
+  try {
+    await client.auth.set({ path: { id: PROVIDER }, body: { type: 'api', key: PLACEHOLDER_KEY } })
+    return true
+  } catch {
+    return false
+  }
+}
+
 export const FreeTranslatePlugin = async ({ magpie, directory, client } = {}) => {
+  // magpie 加载插件时就写好占位账号：新用户不用打开登录页，直接就能用。
+  await seedPlaceholderAccount(client, directory)
+
   // 每个引擎一个处理器；目前都是 { chat({ rawBody, body, init, model }) => Response }
   const engines = {
     'index-translate': { chat: (req) => indexTranslateChat(req) },
@@ -130,10 +170,11 @@ export const FreeTranslatePlugin = async ({ magpie, directory, client } = {}) =>
       methods: [
         {
           type: 'api',
-          label: '免费翻译模型集合（无需真实 Key，任意非空字符串即可）',
-          placeholder: 'free',
-          // 无 authorize：key 原样保存但从不发送给任何上游，只是登录开关。
-          // 匿名身份（混元）在首个请求时自动注册。
+          // magpie 的 keyless API 方式：不显示 Key 输入框、不提问，点一下登录即可。
+          // authorize 给出占位 key；它从不发给任何上游，只是启用开关。
+          keyless: true,
+          label: '免费使用（无需填写 Key）',
+          authorize: async () => ({ type: 'success', key: PLACEHOLDER_KEY }),
         },
       ],
 
@@ -154,7 +195,7 @@ export const FreeTranslatePlugin = async ({ magpie, directory, client } = {}) =>
           auth = null
         }
         if (!hasUsableAuth(auth)) {
-          return { plan: 'Free Translate', error: '尚未登录（任意非空 Key 即可启用）', windows: [] }
+          return { plan: 'Free Translate', error: '尚未启用（点击登录即可免费启用，无需填写 Key）', windows: [] }
         }
         return {
           plan: 'Free Translate · 免费翻译模型集合',

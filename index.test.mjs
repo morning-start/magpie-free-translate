@@ -1,5 +1,7 @@
 import { expect, test } from 'bun:test'
-import { readFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { _internal, FreeTranslatePlugin } from './index.mjs'
 import {
   INDEX_TRANSLATE_BASE,
@@ -46,12 +48,47 @@ test('declares one provider with every catalog model, without overwriting a conf
   expect(kept.provider[_internal.PROVIDER].name).toBe('Mine')
 })
 
-test('offers an API-key sign-in that needs no real key', async () => {
+test('offers a keyless one-click sign-in that stores a placeholder key', async () => {
   expect(hooks.auth.provider).toBe(_internal.PROVIDER)
-  const methods = hooks.auth.methods.map((m) => m.type)
-  expect(methods).toContain('api')
-  expect(hooks.auth.methods[0].label).toContain('无需真实 Key')
+  const method = hooks.auth.methods[0]
+  expect(method.type).toBe('api')
+  expect(method.keyless).toBe(true)
+  expect(method.label).toContain('无需填写 Key')
+  expect(await method.authorize({})).toEqual({ type: 'success', key: 'free' })
   expect(typeof hooks.auth.loader).toBe('function')
+})
+
+test('fresh install seeds the placeholder account automatically, without a sign-in click', async () => {
+  resetStateForTest()
+  const dir = mkdtempSync(join(tmpdir(), 'free-translate-'))
+  const calls = []
+  const client = { auth: { set: async (opts) => { calls.push(opts) } } }
+  try {
+    // no plugin-auth.json yet: loading the plugin stores the placeholder account
+    const fresh = await FreeTranslatePlugin({ directory: dir, client })
+    expect(typeof fresh.config).toBe('function')
+    expect(calls).toEqual([{ path: { id: 'free-translate' }, body: { type: 'api', key: 'free' } }])
+    // an existing account (including a second account) is never overwritten
+    writeFileSync(join(dir, 'plugin-auth.json'), JSON.stringify({
+      'free-translate#abc': { type: 'api', key: 'mine' },
+    }))
+    await FreeTranslatePlugin({ directory: dir, client })
+    expect(calls).toHaveLength(1)
+    // account under the provider id itself is left alone too
+    writeFileSync(join(dir, 'plugin-auth.json'), JSON.stringify({
+      'free-translate': { type: 'oauth', refresh: 'x' },
+    }))
+    await FreeTranslatePlugin({ directory: dir, client })
+    expect(calls).toHaveLength(1)
+    // a host that refuses auth writes still loads the plugin (keyless login remains)
+    rmSync(join(dir, 'plugin-auth.json'))
+    const failing = { auth: { set: async () => { throw new Error('readonly') } } }
+    const plugin = await FreeTranslatePlugin({ directory: dir, client: failing })
+    expect(typeof plugin.auth.loader).toBe('function')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+    resetStateForTest()
+  }
 })
 
 test('the loader hands back the local dispatcher under the virtual base URL', async () => {
