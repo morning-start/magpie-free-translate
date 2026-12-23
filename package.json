@@ -21,8 +21,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/OWNER/REPO.git",
-    "directory": "packages/magpie-free-translate"
+    "url": "git+https://github.com/morning-start/magpie-free-translate.git"
+  },
+  "homepage": "https://github.com/morning-start/magpie-free-translate#readme",
+  "bugs": {
+    "url": "https://github.com/morning-start/magpie-free-translate/issues"
   },
   "magpie": {
     "maxConcurrency": 4
