@@ -1,0 +1,148 @@
+// Free Translate — 免费翻译模型集合（magpie / OpenCode 供应商插件）。
+//
+// 一个供应商 id（free-translate）聚合多个免费翻译上游：
+//   - bilibili Index-Translate（7 个模型，含视觉与超长文档）
+//   - 腾讯混元线上翻译（MT / LLM / 免费通用对话 3 条车道）
+// 后续引擎（如豆包网页翻译）在 lib/catalog.mjs 登记模型、在 lib/engines/ 加处理器、
+// 在下面的 ENGINES 表里挂上即可，入口层不感知厂商协议。
+//
+// 运行在 magpie 的 Bun 插件宿主里：可以用 fetch / node:* / fs。
+// magpie 把入口模块导出的每个函数都当插件调用，所以辅助逻辑只放在 _internal。
+
+import {
+  PROVIDER,
+  VIRTUAL_BASE,
+  CATALOG,
+  MODEL_IDS,
+  configModels,
+  openCodeModels,
+  modelListPayload,
+} from './lib/catalog.mjs'
+import { chat as indexTranslateChat, rawBodyText } from './lib/engines/index-translate.mjs'
+import { createHunyuanEngine } from './lib/engines/hunyuan.mjs'
+import { jsonResponse, errorResponse } from './lib/http.mjs'
+
+/** 把 init.body 解析成对象；不是合法 JSON 对象时返回 null。 */
+function decodeBody(rawBody) {
+  try {
+    const parsed = JSON.parse(rawBody || '{}')
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+export const FreeTranslatePlugin = async ({ magpie, directory, client } = {}) => {
+  // 每个引擎一个处理器；目前都是 { chat({ rawBody, body, init, model }) => Response }
+  const engines = {
+    'index-translate': { chat: (req) => indexTranslateChat(req) },
+    hunyuan: createHunyuanEngine({ directory }),
+  }
+
+  /** 接管 magpie 发往虚拟 base 的所有请求。 */
+  const dispatch = async (input, init) => {
+    const url = String(input)
+    const path = url.split('?')[0]
+    const method = String(init?.method ?? 'GET').toUpperCase()
+
+    if (method === 'GET' && /\/models$/.test(path)) {
+      return jsonResponse(modelListPayload())
+    }
+
+    if (!path.includes('/chat/completions')) {
+      return errorResponse(404, `Free Translate does not serve ${method} ${url}`)
+    }
+    if (method !== 'POST') {
+      return errorResponse(405, `chat/completions requires POST, got ${method}`)
+    }
+
+    const rawBody = rawBodyText(init?.body)
+    const body = decodeBody(rawBody)
+    if (!body) return errorResponse(400, 'request body must be a JSON object')
+
+    const model = typeof body.model === 'string' ? body.model : ''
+    const entry = Object.hasOwn(CATALOG, model) ? CATALOG[model] : null
+    if (!entry) {
+      return errorResponse(400, `unknown model "${model}"; available models: ${MODEL_IDS.join(', ')}`)
+    }
+    const engine = engines[entry.engine]
+    if (!engine) return errorResponse(500, `engine "${entry.engine}" is not wired up`)
+
+    try {
+      return await engine.chat({ rawBody, body, init, model, entry })
+    } catch (err) {
+      if (init?.signal?.aborted) throw err
+      return errorResponse(502, `Free Translate (${entry.engine}) failed: ${String(err?.message ?? err)}`)
+    }
+  }
+
+  return {
+    // 用 ??= 以免覆盖用户在 plugins.json 里的同名配置。
+    config: async (cfg) => {
+      if (!cfg || typeof cfg !== 'object') return
+      cfg.provider ??= {}
+      cfg.provider[PROVIDER] ??= {
+        name: 'Free Translate',
+        npm: '@ai-sdk/openai-compatible',
+        api: VIRTUAL_BASE,
+        models: configModels(),
+      }
+    },
+
+    auth: {
+      provider: PROVIDER,
+      maxConcurrency: 4,
+      methods: [
+        {
+          type: 'api',
+          label: '免费翻译模型集合（无需真实 Key，任意非空字符串即可）',
+          placeholder: 'free',
+          // 无 authorize：key 原样保存但从不发送给任何上游，只是登录开关。
+          // 匿名身份（混元）在首个请求时自动注册。
+        },
+      ],
+
+      // 返回自定义 fetch 完全接管请求；baseURL 只是本地路由前缀，
+      // 真实上游由各引擎通过 globalThis.fetch 直接访问（避免递归）。
+      async loader(getAuth) {
+        const auth = await getAuth()
+        if (auth?.type !== 'api') return {}
+        return { baseURL: VIRTUAL_BASE, fetch: dispatch }
+      },
+
+      // 免费接口无额度概念：展示聚合了哪些引擎即可。
+      async usage(getAuth) {
+        let auth = null
+        try {
+          auth = await getAuth()
+        } catch {
+          auth = null
+        }
+        if (auth?.type !== 'api') {
+          return { plan: 'Free Translate', error: '尚未登录（任意非空 Key 即可启用）', windows: [] }
+        }
+        return {
+          plan: 'Free Translate · 免费翻译模型集合',
+          note: 'bilibili Index-Translate + 腾讯混元翻译（匿名免费接口）。无额度概念；上游限流时返回 429，由 magpie 故障转移。',
+          windows: [],
+        }
+      },
+    },
+
+    provider: {
+      id: PROVIDER,
+      // 静态目录：上游没有统一的 /models 可拉，直接返回白名单（显式构造）。
+      async models() {
+        return openCodeModels()
+      },
+    },
+  }
+}
+
+/** Helpers for tests; magpie never calls anything on this object. */
+export const _internal = {
+  PROVIDER,
+  VIRTUAL_BASE,
+  CATALOG,
+  MODEL_IDS,
+}
