@@ -49,6 +49,31 @@ Copyright (c) 2026 Kleist.
 The full MIT license text of that project is in
 `LICENSES/magpie-bilibili-translate-MIT.txt`.
 
+## 翻译页面（Apache-2.0）
+
+Files:
+
+- `lib/page-prompt.mjs` (prompt shape and long-text splitting)
+- `lib/page-gateway.mjs` (gateway discovery, chat completions and SSE parsing)
+- `lib/page-server.mjs` (local companion service structure and its guard pattern)
+- `page/index.html`, `page/boot.js` (sidebar carrier page and redirect approach)
+- `web/index.html`, `web/app.js`, `web/style.css` (translation UI, rewritten for
+  the Free Translate models)
+
+Source: <https://github.com/aqiu817/magpie-translate> (Apache-2.0),
+Copyright the magpie-translate authors.
+
+Local changes:
+
+- The page only serves the models of this package's `free-translate` provider and
+  defaults to `free-translate/hunyuan-translate-pro`.
+- The companion service is started by a named plugin export so the provider
+  hooks in the same entry module are still loaded by magpie.
+- Text-only UI in this release (no image input); the prompt helpers are shared
+  with the package's Hunyuan request parser.
+- The settings drawer, image pipeline, font endpoint and standalone launch
+  scripts of the reference project are not included.
+
 ## Doubao / Volcengine / Microsoft translate reference
 
 `lib/engines/doubao.mjs` is not part of v0.1.0. The planned Doubao engine will

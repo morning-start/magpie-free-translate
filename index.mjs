@@ -23,6 +23,7 @@ import {
 import { chat as indexTranslateChat, rawBodyText } from './lib/engines/index-translate.mjs'
 import { createHunyuanEngine } from './lib/engines/hunyuan.mjs'
 import { jsonResponse, errorResponse } from './lib/http.mjs'
+import { startPageServer } from './lib/page-server.mjs'
 
 // 登录只是启用开关，key 从不发给任何上游；keyless 的 authorize 会自动写入它。
 const PLACEHOLDER_KEY = 'free'
@@ -213,6 +214,25 @@ export const FreeTranslatePlugin = async ({ magpie, directory, client } = {}) =>
       },
     },
   }
+}
+
+// Page host for the companion translation service. magpie's page sandbox has
+// no network access, so the sidebar page redirects to this local service; it
+// talks to magpie's gateway with the `free-translate/...` models.
+let pageServicePromise = null
+
+// NOTE: keep this a named export. A default `{ id, server }` object makes
+// magpie's host load only its server function and drop every other plugin
+// export (along with the provider hooks).
+export async function FreeTranslatePageServer(_input, options) {
+  if (!pageServicePromise) {
+    pageServicePromise = startPageServer(options && typeof options === 'object' ? options : {}).catch((err) => {
+      console.error('[free-translate] page service failed:', err?.message || err)
+      return null
+    })
+  }
+  await pageServicePromise
+  return {}
 }
 
 /** Helpers for tests; magpie never calls anything on this object. */
