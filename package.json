@@ -4,6 +4,9 @@
   "description": "Free Translate：一个 magpie 供应商，聚合 bilibili Index-Translate、腾讯混元翻译等免费翻译模型（含混元通用对话），无需付费 API Key。",
   "type": "module",
   "main": "./index.mjs",
+  "exports": {
+    ".": "./index.mjs"
+  },
   "files": ["index.mjs", "lib", "page", "web", "icon.svg", "README.md", "NOTICE.md", "LICENSE", "LICENSES"],
   "scripts": {
     "test": "bun test"
