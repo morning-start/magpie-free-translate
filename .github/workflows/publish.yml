@@ -67,10 +67,26 @@ jobs:
       #   run: bun install --frozen-lockfile
       - name: Test
         run: bun test
+      # The first version is bootstrapped by hand (Trusted Publisher can only
+      # be configured for a package that already exists). When that same
+      # version's tag is pushed afterwards, the tests still run, the publish
+      # step is skipped, and the GitHub release is still created.
+      - name: Is this version already on npm?
+        id: npm
+        run: |
+          name="$(node -p "JSON.parse(require('fs').readFileSync('package.json', 'utf8')).name")"
+          version="$(node -p "JSON.parse(require('fs').readFileSync('package.json', 'utf8')).version")"
+          if npm view "${name}@${version}" version --registry=https://registry.npmjs.org 2>/dev/null | grep -q .; then
+            echo "published=true" >> "$GITHUB_OUTPUT"
+            echo "${name}@${version} is already on npm; skipping publish for this tag."
+          else
+            echo "published=false" >> "$GITHUB_OUTPUT"
+          fi
       # Without a token, a package that is not on npm yet has no trusted publisher to
       # use, so the first version has to be published by hand (see the header).
       # With a token the package can be created right here, so the check is skipped.
       - name: A package that is not on npm yet needs a token
+        if: steps.npm.outputs.published != 'true'
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
@@ -92,6 +108,7 @@ jobs:
       # repository NPM_TOKEN secret. The secret wins when it exists, so delete it
       # to go back to OIDC only.
       - name: Publish
+        if: steps.npm.outputs.published != 'true'
         env:
           NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
