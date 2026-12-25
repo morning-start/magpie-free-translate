@@ -125,6 +125,33 @@ test('the page server is a named export so the provider hooks are still loaded',
   expect(hooks.auth?.provider).toBe('free-translate')
 })
 
+test('a page service that loses the bind race retries and takes over when the old host exits', async () => {
+  resetPageGatewayCache()
+  const first = await startPageServer({ pagePort: 0, gatewayUrl: 'http://127.0.0.1:1' })
+  expect(first.listening).toBe(true)
+  const second = await startPageServer({ pagePort: first.port, gatewayUrl: 'http://127.0.0.1:1' })
+  // A host restart overlaps: the new host must not give up while the old one
+  // still holds the port, and must not block the host's load waiting for it.
+  expect(second.listening).toBe(false)
+  expect(second.retrying).toBe(true)
+  try {
+    await first.close()
+    let up = false
+    for (let i = 0; i < 50 && !up; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 100))
+      try {
+        up = (await fetch(`http://127.0.0.1:${first.port}/api/ping`)).ok
+      } catch {
+        // still waiting for the retry timer
+      }
+    }
+    expect(up).toBe(true)
+  } finally {
+    await second.close()
+    resetPageGatewayCache()
+  }
+})
+
 test('page service serves the app, guards the API and translates through the gateway with streaming', async () => {
   resetPageGatewayCache()
   const gateway = makeGateway()

@@ -92,6 +92,7 @@ magpie 的页面沙箱不允许联网（`connect-src 'none'`），因此 `page/i
   `free-translate/` 前缀，所以请求会走本插件的供应商、出现在 magpie 的用量与调用记录里；
 - 服务只绑定 `127.0.0.1`，校验 Host 与 Origin；每个 `/api` 请求必须带着页面 HTML 里的
   随机口令（请求头 `x-magpie-free-translate-token`，`timingSafeEqual` 校验），其他网页无法借它调用网关；
+- 插件宿主重启时如果旧实例还占着 `pagePort`，新实例不会因 `EADDRINUSE` 直接放弃，而是持续重试并在旧实例退出后接管端口；
 - 代码围栏直通、非流式文本分块等提示词与分段思路参考
   [aqiu817/magpie-translate](https://github.com/aqiu817/magpie-translate)（Apache-2.0）。
 
@@ -194,7 +195,7 @@ magpie 侧栏「翻译」页（page/，带路）
 ## 开发
 
 ```sh
-bun test                    # 31 个离线单测，上游全 mock，不需要网络
+bun test                    # 32 个离线单测，上游全 mock，不需要网络
 ```
 
 图标源文件是 `icon.svg`；`package.json` 的 `magpie.icon` 必须保持为它的 base64 data URI（单测会校验；改图标后需同步更新）。
