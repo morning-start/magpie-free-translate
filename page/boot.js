@@ -26,7 +26,11 @@
 
   try {
     var s = window.magpie && window.magpie.service;
-    if (typeof s === "string" && /^https?:\/\//.test(s)) service = s;
+    if (typeof s === "string" && s.trim()) {
+      // A page served to a browser (magpie web) gets a relative proxy path
+      // ("../_magpie/service/"), relative to the page's own address.
+      service = /^https?:\/\//.test(s) ? s : new URL(s, location.href).href;
+    }
   } catch (e) { /* older magpie has no service */ }
 
   try {

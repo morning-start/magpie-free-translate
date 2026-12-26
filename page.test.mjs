@@ -161,12 +161,39 @@ test('page service serves the app, guards the API and translates through the gat
   expect(info.listening).toBe(true)
   const base = `http://127.0.0.1:${info.port}`
   try {
-    const html = await (await fetch(`${base}/`)).text()
+    const pageRes = await fetch(`${base}/`)
+    const csp = pageRes.headers.get('content-security-policy') || ''
+    // The desktop window (WebView2) frames this page from a different origin:
+    // frame-ancestors 'self' alone made it say "127.0.0.1 refused to connect".
+    expect(csp).toContain('http://wails.localhost')
+    expect(csp).toContain('wails:')
+    expect(csp).toContain("frame-ancestors 'self'")
+    const html = await pageRes.text()
     const token = /<meta name="ft-token" content="([^"]+)"/.exec(html)?.[1]
     expect(token).toBeTruthy()
     expect(token).not.toBe('__FT_PAGE_TOKEN__')
-    expect(html).toContain('/app.js')
+    expect(html).toContain('app.js')
     expect(html).not.toContain('{{SECRET')
+
+    // The page runs in a sandboxed iframe with an opaque origin: its fetches
+    // carry Origin: null and a CORS preflight for the token header.
+    const preflight = await fetch(`${base}/api/models`, {
+      method: 'OPTIONS',
+      headers: {
+        origin: 'null',
+        'access-control-request-method': 'GET',
+        'access-control-request-headers': PAGE_TOKEN_HEADER,
+      },
+    })
+    expect(preflight.status).toBe(204)
+    expect(preflight.headers.get('access-control-allow-origin')).toBe('null')
+    expect(preflight.headers.get('access-control-allow-headers')).toContain(PAGE_TOKEN_HEADER)
+    const opaque = await fetch(`${base}/api/models`, {
+      headers: { origin: 'null', [PAGE_TOKEN_HEADER]: token },
+    })
+    expect(opaque.status).toBe(200)
+    expect(opaque.headers.get('access-control-allow-origin')).toBe('null')
+    expect((await opaque.json()).defaultModel).toBe(DEFAULT_MODEL)
 
     const unauthorized = await fetch(`${base}/api/models`)
     expect(unauthorized.status).toBe(401)

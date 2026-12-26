@@ -180,7 +180,9 @@ function fillModels() {
 
 async function loadModels() {
   try {
-    const res = await fetch('/api/models', { headers: { [TOKEN_HEADER]: TOKEN } })
+    // Relative URLs keep the page working both when opened directly at
+    // 127.0.0.1:3491/ and when magpie web proxies it under its own path.
+    const res = await fetch('api/models', { headers: { [TOKEN_HEADER]: TOKEN } })
     if (!res.ok) throw new Error(`HTTP ${res.status}`)
     const data = await res.json()
     state.models = Array.isArray(data.models) ? data.models : []
@@ -335,7 +337,7 @@ async function translate() {
 
   let saved = false
   try {
-    const res = await fetch('/api/translate', {
+    const res = await fetch('api/translate', {
       method: 'POST',
       headers: { 'content-type': 'application/json', [TOKEN_HEADER]: TOKEN },
       body: JSON.stringify({
